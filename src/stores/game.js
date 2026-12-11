@@ -111,7 +111,6 @@ export const useGameStore = defineStore('game', () => {
         settings: {
           rounds:      settings.rounds      || 8,
           writingTime: settings.writingTime || 45,
-          votingTime:  settings.votingTime  || 25,
         },
         currentRound: 0, totalRounds: settings.rounds || 8,
         question: null, submissions: {}, options: [], votes: {},

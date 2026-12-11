@@ -16,8 +16,12 @@
       <!-- Phase label -->
       <div class="phase-badge" :style="phaseStyle">{{ phaseText }}</div>
 
-      <!-- Timer -->
-      <TimerRing :time="gameStore.timeLeft" :total="totalTime"/>
+      <!-- Writing: countdown · Voting: live tally, no time pressure -->
+      <TimerRing v-if="room?.status==='writing'" :time="gameStore.timeLeft" :total="totalTime"/>
+      <div v-else-if="room?.status==='voting'" class="vote-tally" :class="{ 'all-in': allVoted }">
+        <span class="tally-num">{{ voteCount }}/{{ activeCount }}</span>
+      </div>
+      <div v-else class="w-11 flex-shrink-0"/>
     </div>
 
     <!-- Question card -->
@@ -68,13 +72,15 @@
         <!-- Who's submitted -->
         <div class="card">
           <p class="text-white/30 text-[10px] uppercase tracking-[0.13em] mb-3">
-            {{ submitCount }}/{{ players.length }} submitted
+            {{ submitCount }}/{{ activeCount }} submitted
           </p>
           <div class="flex flex-col gap-2.5">
-            <div v-for="p in players" :key="p.id" class="flex items-center gap-3">
+            <div v-for="p in players" :key="p.id" class="flex items-center gap-3"
+              :class="{ 'opacity-40': p.isConnected === false }">
               <div class="status-dot" :class="room?.submissions?.[p.uid]!=null ? 'done':'waiting'"/>
               <span class="text-sm font-semibold flex-1">{{ p.name }}</span>
-              <span v-if="room?.submissions?.[p.uid]!=null" class="text-green-400 text-xs font-bold">✓ done</span>
+              <span v-if="p.isConnected === false" class="text-white/30 text-xs">disconnected</span>
+              <span v-else-if="room?.submissions?.[p.uid]!=null" class="text-green-400 text-xs font-bold">✓ done</span>
               <span v-else class="text-white/22 text-xs">writing…</span>
             </div>
           </div>
@@ -96,12 +102,11 @@
             v-for="(opt, i) in room.options" :key="opt.id"
             class="opt-card"
             :class="{
-              'selected':                selectedOpt===opt.id,
+              'selected':                myVote===opt.id,
               'opacity-35 pointer-events-none': opt.id===myUid,
             }"
-            :style="`background:${OPT_COLORS[i]}16;border-color:${selectedOpt===opt.id?OPT_COLORS[i]:'transparent'}`"
-            :disabled="gameStore.iHaveVoted"
-            @click="vote(opt.id, i)"
+            :style="`background:${OPT_COLORS[i]}16;border-color:${myVote===opt.id?OPT_COLORS[i]:'transparent'}`"
+            @click="vote(opt.id)"
           >
             <span class="inline-flex items-center justify-center w-6 h-6 rounded-lg text-xs font-black mr-3 flex-shrink-0"
               :style="`background:${OPT_COLORS[i]}28;color:${OPT_COLORS[i]}`">
@@ -112,25 +117,41 @@
           </button>
         </div>
 
-        <p v-if="gameStore.iHaveVoted" class="text-center text-white/35 text-sm py-1 animate-pulse">
-          Vote locked! Waiting for others… 🕐
+        <p v-if="myVote" class="text-center text-white/40 text-sm py-1">
+          You picked <span class="font-black text-white/70">{{ myVoteLetter }}</span> — tap another option to change it.
+        </p>
+        <p v-else class="text-center text-white/30 text-sm py-1 animate-pulse">
+          Pick the answer you think is real…
         </p>
 
         <!-- Vote progress -->
         <div class="flex flex-wrap gap-2 justify-center mt-1">
           <div v-for="p in players" :key="p.id"
             class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition-all"
+            :class="{ 'opacity-40 grayscale': p.isConnected === false }"
             :style="room?.votes?.[p.uid]!=null
               ? 'background:rgba(34,197,94,0.1);border:1px solid rgba(34,197,94,0.28);color:#4ade80'
               : 'background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.07);color:rgba(255,255,255,0.28)'">
             <span>{{ p.avatar }}</span>
-            <span>{{ room?.votes?.[p.uid]!=null ? '✓' : '…' }}</span>
+            <span v-if="p.isConnected === false">⚡</span>
+            <span v-else>{{ room?.votes?.[p.uid]!=null ? '✓' : '…' }}</span>
           </div>
         </div>
 
-        <button v-if="isHost" class="btn-ghost py-2.5 text-sm mt-1" @click="forceReveal">
-          ⚡ Reveal Answers
-        </button>
+        <template v-if="isHost">
+          <button class="btn-primary py-4 text-base w-full mt-1" @click="forceReveal">
+            🎭 Show Results<span v-if="!allVoted" class="font-normal opacity-70"> · {{ voteCount }}/{{ activeCount }} in</span>
+          </button>
+          <p class="text-center text-white/25 text-xs">
+            {{ allVoted ? 'Everyone has picked — revealing…' : 'Reveals on its own once everyone has picked.' }}
+          </p>
+        </template>
+        <p v-else-if="allVoted" class="text-center text-white/30 text-sm animate-pulse">
+          Everyone's in — revealing… 🎭
+        </p>
+        <p v-else class="text-center text-white/25 text-xs">
+          Waiting on {{ activeCount - voteCount }} more…
+        </p>
       </div>
 
       <!-- ── REVEAL ── -->
@@ -231,10 +252,30 @@ const players = computed(() => gameStore.players)
 const isHost  = computed(() => room.value?.hostId === myUid.value)
 const sortedPlayers = computed(() => gameStore.sortedPlayers)
 const isLastRound   = computed(() => (room.value?.currentRound||0) >= (room.value?.totalRounds||8))
-const submitCount   = computed(() => Object.keys(room.value?.submissions||{}).length)
+
+// Phases are gated on *connected* players only. With no voting countdown left,
+// a player who drops mid-round would otherwise stall the room indefinitely.
+const activePlayers = computed(() => players.value.filter(p => p.isConnected !== false))
+const activeCount   = computed(() => activePlayers.value.length)
+const submitCount   = computed(() => {
+  const subs = room.value?.submissions || {}
+  return activePlayers.value.filter(p => subs[p.uid] != null).length
+})
+const voteCount     = computed(() => {
+  const votes = room.value?.votes || {}
+  return activePlayers.value.filter(p => votes[p.uid] != null).length
+})
+const allSubmitted  = computed(() => activeCount.value > 0 && submitCount.value >= activeCount.value)
+const allVoted      = computed(() => activeCount.value > 0 && voteCount.value  >= activeCount.value)
+
+// Read my pick from the room, not local state, so it survives a reload or rejoin
+const myVote       = computed(() => room.value?.votes?.[myUid.value] ?? null)
+const myVoteLetter = computed(() => {
+  const i = (room.value?.options || []).findIndex(o => o.id === myVote.value)
+  return i >= 0 ? LETTERS[i] : ''
+})
 
 const fakeAnswer  = ref('')
-const selectedOpt = ref(null)
 const busy        = ref(false)
 const visibleCount= ref(0)   // for sequential reveal
 
@@ -246,7 +287,7 @@ const phaseStyle = computed(() => ({
   reveal:  'background:rgba(147,51,234,0.16);border:1px solid rgba(147,51,234,0.38);color:#c084fc',
 })[room.value?.status] || '')
 
-const totalTime   = computed(() => room.value?.status==='voting' ? (room.value?.settings?.votingTime||25) : (room.value?.settings?.writingTime||45))
+const totalTime   = computed(() => room.value?.settings?.writingTime || 45)
 
 function voterNames(uids) {
   return uids.map(uid => players.value.find(p=>p.uid===uid)?.name || '?').join(', ')
@@ -270,22 +311,15 @@ onMounted(async () => {
 
 // Handle phase transitions
 watch(() => room.value?.status, (s) => {
-  fakeAnswer.value  = ''
-  selectedOpt.value = null
+  fakeAnswer.value = ''
   onPhaseChange(s)
 })
 
-// Host: auto-vote when everyone submits
-watch(submitCount, (n) => {
-  if (!isHost.value || room.value?.status !== 'writing') return
-  if (n >= players.value.length && players.value.length > 0) forceVoting()
-})
+// Host: every connected player has written → straight to voting
+watch(allSubmitted, yes => { if (yes && isHost.value) forceVoting() })
 
-// Host: auto-reveal when everyone votes
-watch(() => Object.keys(room.value?.votes||{}).length, (n) => {
-  if (!isHost.value || room.value?.status !== 'voting') return
-  if (n >= players.value.length && players.value.length > 0) forceReveal()
-})
+// Host: every connected player has picked → straight to the reveal
+watch(allVoted, yes => { if (yes && isHost.value) forceReveal() })
 
 // Route to results
 watch(() => room.value?.status, s => {
@@ -317,7 +351,11 @@ function onPhaseChange(status) {
   }
   if (status === 'voting') {
     sounds.reveal()
-    gameStore.startTimer(room.value?.settings?.votingTime||25, () => { if(isHost.value) forceReveal() })
+    // Untimed: the host reveals, or everyone picking ends it
+    gameStore.stopTimer()
+    gameStore.timeLeft = 0
+    // Host arriving mid-phase (reload/rejoin) shouldn't wait on a watcher that already fired
+    if (isHost.value && allVoted.value) forceReveal()
   }
   if (status === 'reveal') {
     gameStore.stopTimer()
@@ -333,13 +371,26 @@ async function submitAnswer() {
   try { await gameStore.submitFakeAnswer(roomId, myUid.value, fakeAnswer.value); sounds.submit() }
   catch(e) { showToast(e.message, 'error') } finally { busy.value = false }
 }
-async function vote(optId, i) {
-  if (gameStore.iHaveVoted || optId === myUid.value) return
-  selectedOpt.value = optId; sounds.vote()
-  await gameStore.submitVote(roomId, myUid.value, optId)
+async function vote(optId) {
+  if (optId === myUid.value) return    // can't vote for your own bluff
+  if (optId === myVote.value) return   // already your pick
+  sounds.vote()
+  try { await gameStore.submitVote(roomId, myUid.value, optId) }
+  catch(e) { showToast(e.message, 'error') }
 }
-async function forceVoting()  { try { await gameStore.startVoting(roomId) }  catch(e){ showToast(e.message,'error') } }
-async function forceReveal()  { try { await gameStore.startReveal(roomId) }  catch(e){ showToast(e.message,'error') } }
+
+// Host button, watcher and writing timer can all fire at once. startReveal awards
+// points, so letting it run twice would score the round twice — gate every advance.
+let advancing = false
+async function advance(action, from) {
+  if (advancing || room.value?.status !== from) return
+  advancing = true
+  try { await action(roomId) }
+  catch(e) { showToast(e.message, 'error') }
+  finally { advancing = false }
+}
+async function forceVoting() { await advance(gameStore.startVoting, 'writing') }
+async function forceReveal() { await advance(gameStore.startReveal, 'voting') }
 async function next() {
   if (isLastRound.value) await gameStore.endGame(roomId)
   else await gameStore.startRound(roomId)
@@ -352,3 +403,27 @@ onBeforeUnmount(() => {
   revealTimers.forEach(clearTimeout)
 })
 </script>
+
+<style scoped>
+/* Stands in for the countdown ring during voting — same 44px footprint,
+   so the top bar doesn't shift when the phase changes. */
+.vote-tally {
+  width: 44px; height: 44px; flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 9999px;
+  background: rgba(234,179,8,0.1);
+  border: 1px solid rgba(234,179,8,0.3);
+  transition: background .3s ease, border-color .3s ease;
+}
+.vote-tally.all-in {
+  background: rgba(34,197,94,0.12);
+  border-color: rgba(34,197,94,0.4);
+}
+.tally-num {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.68rem; font-weight: 700;
+  color: #fde047;
+  transition: color .3s ease;
+}
+.vote-tally.all-in .tally-num { color: #4ade80; }
+</style>

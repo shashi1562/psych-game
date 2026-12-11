@@ -128,7 +128,7 @@ async function create() {
   try {
     if (!authStore.user) await authStore.init()
     localStorage.setItem('psych_name', myName.value.trim())
-    const id = await gameStore.createRoom({ myName:myName.value.trim(), uid:authStore.user.uid, settings:{rounds:rounds.value,writingTime:writingTime.value,votingTime:25} })
+    const id = await gameStore.createRoom({ myName:myName.value.trim(), uid:authStore.user.uid, settings:{rounds:rounds.value,writingTime:writingTime.value} })
     router.push({ name:'lobby', params:{roomId:id} })
   } catch(e) { err.value=e.message } finally { busy.value=false }
 }

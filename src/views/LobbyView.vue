@@ -130,7 +130,7 @@ const hasMeloni = computed(() => players.value.some(p => p.id === 'bot_meloni'))
 const settingsSummary = computed(() => [
   { label: 'Rounds',  value: room.value?.settings?.rounds     || '—' },
   { label: 'Write',   value: `${room.value?.settings?.writingTime || '—'}s` },
-  { label: 'Vote',    value: `${room.value?.settings?.votingTime  || '—'}s` },
+  { label: 'Vote',    value: 'Untimed' },
 ])
 
 function playerStyle(p) {
